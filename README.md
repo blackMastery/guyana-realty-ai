@@ -19,7 +19,9 @@ app/
   whatsapp.py   Cloud API client (send text, send template, parse webhook)
   db.py         Models: AgentProfile, Listing, Lead, MessageLog
   simulate.py   Console chat — develop without any WhatsApp setup
+  debug_helpers.py  DB helpers for the Streamlit debug UI
   config.py     Env config
+streamlit_app.py    Browser debug UI (chat, tools, leads, listings)
 parser/
   parse_listings.py  CLI: raw WhatsApp listing posts -> structured records
 sample_posts.txt     Real-style messy posts to test the parser on
@@ -48,6 +50,25 @@ simulate mode the agent notification is logged to the `messages` table
 instead of sent). **Spend your first days here**, iterating on
 `app/prompts.py` against realistic conversations — that prompt is 80% of
 product quality.
+
+## Debug UI (Streamlit)
+
+Browser-based testing with chat, tool traces, lead inspector, message log,
+listings editor, and prompt preview — no WhatsApp required.
+
+```bash
+pip install -r requirements-dev.txt   # includes requirements.txt + streamlit
+python -m app.simulate --seed          # first time only
+python -m streamlit run streamlit_app.py
+```
+
+Use `python -m streamlit` (not bare `streamlit`) so the app runs in your
+activated venv — a globally installed Streamlit won't have langgraph deps.
+
+Use the sidebar to switch buyer phone (LangGraph thread), reset lead status
+(clear `human_takeover`), or start a new conversation. The **Chat** tab shows
+tool calls from each turn; **Message log** shows system rows like hot-lead
+notifications logged in simulate mode.
 
 Test the listing parser against the included messy sample posts:
 
