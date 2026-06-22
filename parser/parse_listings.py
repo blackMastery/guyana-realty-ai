@@ -13,6 +13,7 @@ import sys
 
 from app.db import SessionLocal, init_db
 from app.listings import parse_listings_text, save_listing
+from app.vectorstore import reindex_agent
 
 
 def main() -> None:
@@ -46,6 +47,7 @@ def main() -> None:
     if session:
         session.commit()
         session.close()
+        reindex_agent(save_agent_id)
         print(f"Saved {len(all_records)} listings to DB for agent "
               f"{save_agent_id}.")
     print(json.dumps(all_records, indent=2))

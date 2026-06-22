@@ -14,10 +14,11 @@ from pydantic import BaseModel, Field
 
 from . import whatsapp
 from .agent import run_turn
-from .config import WHATSAPP_VERIFY_TOKEN
+from .config import VOICE_NOTE_MAX_BYTES, WHATSAPP_VERIFY_TOKEN
 from .db import AgentProfile, SessionLocal, init_db
 from .listings import (add_listings_from_text, delete_listing, get_listing,
                        get_listings_for_agent, listing_to_dict)
+from .transcription import transcribe_audio
 
 app = FastAPI(title="Guyana Realty AI")
 init_db()
@@ -39,6 +40,21 @@ def _route_agent_profile(session) -> AgentProfile | None:
     return session.query(AgentProfile).first()
 
 
+def _resolve_message_text(m: dict) -> str | None:
+    kind = m.get("kind")
+    if kind == "text":
+        return m.get("text") or None
+    if kind == "audio":
+        data, mime_type = whatsapp.download_media(m["media_id"])
+        if len(data) > VOICE_NOTE_MAX_BYTES:
+            return None
+        transcript = transcribe_audio(data, mime_type)
+        if not transcript:
+            return None
+        return f"[voice note] {transcript}"
+    return None
+
+
 def _process(messages: list[dict]) -> None:
     s = SessionLocal()
     try:
@@ -50,12 +66,20 @@ def _process(messages: list[dict]) -> None:
         s.close()
     for m in messages:
         try:
-            reply = run_turn(profile_id, m["from"], m["text"],
+            text = _resolve_message_text(m)
+            if not text:
+                whatsapp.send_text(m["from"], whatsapp.VOICE_NOTE_FALLBACK)
+                continue
+            reply = run_turn(profile_id, m["from"], text,
                              buyer_name=m.get("name", ""))
             if reply:
                 whatsapp.send_text(m["from"], reply)
         except Exception as exc:  # never let one bad message kill the loop
             print(f"[error] processing message from {m['from']}: {exc}")
+            try:
+                whatsapp.send_text(m["from"], whatsapp.VOICE_NOTE_FALLBACK)
+            except Exception:
+                pass
 
 
 @app.post("/webhook")

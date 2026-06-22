@@ -12,6 +12,7 @@ import sys
 
 from .agent import run_turn
 from .db import AgentProfile, Listing, SessionLocal, init_db
+from .vectorstore import reindex_agent, reindex_all
 
 
 def seed() -> None:
@@ -46,6 +47,7 @@ def seed() -> None:
         ]
         s.add_all(demo)
         s.commit()
+        reindex_agent(agent.id)
         print(f"Seeded agent '{agent.name}' with {len(demo)} listings.")
     finally:
         s.close()
@@ -79,5 +81,9 @@ def chat() -> None:
 if __name__ == "__main__":
     if "--seed" in sys.argv:
         seed()
+    elif "--reindex" in sys.argv:
+        init_db()
+        count = reindex_all()
+        print(f"Reindexed {count} listing(s) into Chroma.")
     else:
         chat()

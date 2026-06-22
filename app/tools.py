@@ -11,6 +11,7 @@ from langchain_core.tools import tool
 from . import whatsapp
 from .config import GYD_PER_USD
 from .db import AgentProfile, Lead, Listing, MessageLog, SessionLocal
+from .vectorstore import search_listings
 
 current_lead_id: contextvars.ContextVar[int] = contextvars.ContextVar("lead_id")
 current_agent_id: contextvars.ContextVar[int] = contextvars.ContextVar("agent_id")
@@ -27,27 +28,10 @@ def match_listing(query: str) -> str:
     """Look up the agent's listings matching a buyer's description, e.g.
     '3 bedroom Lamaha Gardens' or 'land in Parika'. Returns matching listings
     with id, details, price and availability, or 'NO_MATCH'."""
-    s = _session()
-    try:
-        words = [w.lower() for w in query.replace(",", " ").split() if len(w) > 2]
-        rows = (s.query(Listing)
-                .filter(Listing.agent_id == current_agent_id.get())
-                .all())
-        scored = []
-        for r in rows:
-            hay = " ".join(filter(None, [r.area, r.region, r.property_type,
-                                         r.listing_type, r.raw_text])).lower()
-            hits = sum(1 for w in words if w in hay)
-            if r.bedrooms and str(r.bedrooms) in query:
-                hits += 1
-            if hits:
-                scored.append((hits, r))
-        scored.sort(key=lambda t: -t[0])
-        if not scored:
-            return "NO_MATCH — do not invent a property; ask a clarifying question."
-        return "\n".join(r.summary() for _, r in scored[:3])
-    finally:
-        s.close()
+    rows = search_listings(current_agent_id.get(), query, k=3)
+    if not rows:
+        return "NO_MATCH — do not invent a property; ask a clarifying question."
+    return "\n".join(r.summary() for r in rows)
 
 
 @tool

@@ -14,4 +14,8 @@ GRAPH_API_BASE = "https://graph.facebook.com/v21.0"
 
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./realty.db")
 CHECKPOINT_DB = os.getenv("CHECKPOINT_DB", "./checkpoints.db")
+CHROMA_PERSIST_DIR = os.getenv("CHROMA_PERSIST_DIR", "./chroma_data")
+EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "text-embedding-3-small")
+WHISPER_MODEL = os.getenv("WHISPER_MODEL", "whisper-1")
+VOICE_NOTE_MAX_BYTES = int(os.getenv("VOICE_NOTE_MAX_BYTES", str(5 * 1024 * 1024)))
 GYD_PER_USD = float(os.getenv("GYD_PER_USD", "208"))

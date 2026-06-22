@@ -8,6 +8,7 @@ from openai import OpenAI
 from .config import OPENAI_API_KEY, OPENAI_MODEL
 from .db import Listing, SessionLocal
 from .prompts import PARSER_SYSTEM_PROMPT
+from .vectorstore import index_listing, remove_listing
 
 _client = OpenAI(api_key=OPENAI_API_KEY)
 
@@ -68,6 +69,8 @@ def add_listings_from_text(text: str, agent_id: int) -> list[Listing]:
         s.commit()
         for row in created:
             s.refresh(row)
+        for row in created:
+            index_listing(row)
         return created
     except Exception:
         s.rollback()
@@ -139,6 +142,7 @@ def delete_listing(listing_id: int, agent_id: int | None = None) -> bool:
             return False
         s.delete(row)
         s.commit()
+        remove_listing(listing_id)
         return True
     except Exception:
         s.rollback()

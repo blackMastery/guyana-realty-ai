@@ -8,3 +8,5 @@ langgraph>=0.3
 langchain-openai>=0.2
 langchain-core>=0.3
 langgraph-checkpoint-sqlite>=2.0
+chromadb>=0.5
+langchain-chroma>=0.2

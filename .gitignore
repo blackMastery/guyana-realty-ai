@@ -33,6 +33,9 @@ venv/
 env/
 ENV/
 
+# Chroma vector index
+chroma_data/
+
 # SQLite databases (app data + LangGraph checkpoints)
 *.db
 *.db-shm
