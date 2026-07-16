@@ -19,6 +19,52 @@ from .db import Listing, SessionLocal
 COLLECTION = "listings"
 _REGION_CODES = frozenset({"EBD", "ECD", "EBE", "WBD"})
 
+# Longer phrases first so "east bank demerara" wins over "east bank".
+_REGION_ALIASES: list[tuple[str, str]] = [
+    ("east bank demerara", "EBD"),
+    ("east coast demerara", "ECD"),
+    ("east bank essequibo", "EBE"),
+    ("west bank demerara", "WBD"),
+    ("east bank", "EBD"),
+    ("east coast", "ECD"),
+    ("georgetown", "Georgetown"),
+    ("ebd", "EBD"),
+    ("ecd", "ECD"),
+    ("ebe", "EBE"),
+    ("wbd", "WBD"),
+]
+
+# Longer names first so "lamaha gardens" wins over "lamaha".
+_KNOWN_AREAS: list[str] = sorted(
+    [
+        "lamaha gardens",
+        "prashad nagar",
+        "nandy park",
+        "republic park",
+        "atlantic gardens",
+        "parika village",
+        "campbellville",
+        "subryanville",
+        "queenstown",
+        "herstelling",
+        "providence",
+        "bel air",
+        "eccles",
+        "diamond",
+        "lamaha",
+        "kitty",
+        "grove",
+        "melanie",
+        "ogle",
+        "parika",
+        "berbice",
+        "lethem",
+        "linden",
+    ],
+    key=len,
+    reverse=True,
+)
+
 _vectorstore: Chroma | None = None
 
 
@@ -26,6 +72,10 @@ def norm_region(s: str | None) -> str:
     if not s:
         return ""
     text = s.strip()
+    lower = text.lower()
+    for phrase, code in _REGION_ALIASES:
+        if lower == phrase or lower == code.lower():
+            return code
     upper = text.upper()
     if upper in _REGION_CODES:
         return upper
@@ -34,6 +84,34 @@ def norm_region(s: str | None) -> str:
 
 def norm_area(s: str | None) -> str:
     return s.strip().lower() if s else ""
+
+
+def infer_place_from_query(query: str) -> tuple[str, str]:
+    """Extract region code and area name from a free-text search query.
+
+    Returns (region, area) — either may be empty. Used as a safety net when
+    the LLM forgets to pass structured filter args.
+    """
+    if not query:
+        return "", ""
+    q = query.lower()
+    region = ""
+    for phrase, code in _REGION_ALIASES:
+        # word-ish match: avoid matching "ecd" inside unrelated tokens via
+        # simple boundary for short codes; phrases can be substring.
+        if len(phrase) <= 3:
+            if re.search(rf"\b{re.escape(phrase)}\b", q):
+                region = code
+                break
+        elif phrase in q:
+            region = code
+            break
+    area = ""
+    for name in _KNOWN_AREAS:
+        if name in q:
+            area = name
+            break
+    return region, area
 
 
 @dataclass

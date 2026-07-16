@@ -11,7 +11,7 @@ from langchain_core.tools import tool
 from . import whatsapp
 from .config import GYD_PER_USD
 from .db import AgentProfile, Lead, Listing, MessageLog, SessionLocal
-from .vectorstore import SearchFilters, norm_area, search_listings
+from .vectorstore import SearchFilters, infer_place_from_query, norm_area, norm_region, search_listings
 
 current_lead_id: contextvars.ContextVar[int] = contextvars.ContextVar("lead_id")
 current_agent_id: contextvars.ContextVar[int] = contextvars.ContextVar("agent_id")
@@ -57,11 +57,13 @@ def match_listing(
     '3 bedroom Lamaha Gardens' or 'land in Parika'. Returns matching listings
     with id, details, price and availability, or 'NO_MATCH'.
 
-  Pass listing_type (rent/sale), bedrooms, region, area, budget_max, and
-  budget_currency when the buyer stated them — filters narrow inventory.
-  Lead context (intent, budget, areas) is applied automatically when not
-  overridden."""
+  Pass listing_type (rent/sale), bedrooms, region (EBD/ECD/Georgetown — not
+  'East Bank'), area, budget_max, and budget_currency when the buyer stated
+  them — filters narrow inventory. Lead context is applied automatically when
+  not overridden."""
     merged = _lead_search_filters(current_lead_id.get())
+    inferred_region, inferred_area = infer_place_from_query(query)
+
     if listing_type:
         merged.listing_type = (
             "sale" if listing_type.lower() == "buy" else listing_type.lower()
@@ -69,9 +71,14 @@ def match_listing(
     if bedrooms > 0:
         merged.bedrooms = bedrooms
     if region:
-        merged.region = region
+        merged.region = norm_region(region)
+    elif inferred_region and not merged.region:
+        merged.region = inferred_region
+    # Explicit area (tool arg or named in this query) overrides stale lead areas.
     if area:
         merged.areas = [norm_area(area)]
+    elif inferred_area:
+        merged.areas = [norm_area(inferred_area)]
     if budget_max > 0:
         merged.budget_max = budget_max
     if budget_currency:
