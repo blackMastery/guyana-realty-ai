@@ -11,7 +11,7 @@ from langchain_core.tools import tool
 from . import whatsapp
 from .config import GYD_PER_USD
 from .db import AgentProfile, Lead, Listing, MessageLog, SessionLocal
-from .vectorstore import search_listings
+from .vectorstore import SearchFilters, norm_area, search_listings
 
 current_lead_id: contextvars.ContextVar[int] = contextvars.ContextVar("lead_id")
 current_agent_id: contextvars.ContextVar[int] = contextvars.ContextVar("agent_id")
@@ -23,12 +23,62 @@ def _session():
     return SessionLocal()
 
 
+def _lead_search_filters(lead_id: int) -> SearchFilters:
+    s = _session()
+    try:
+        lead = s.get(Lead, lead_id)
+        filters = SearchFilters()
+        if lead.intent == "rent":
+            filters.listing_type = "rent"
+        elif lead.intent == "buy":
+            filters.listing_type = "sale"
+        if lead.budget_max:
+            filters.budget_max = lead.budget_max
+        if lead.budget_currency:
+            filters.budget_currency = lead.budget_currency.upper()
+        areas = json.loads(lead.areas or "[]")
+        filters.areas = [norm_area(a) for a in areas if a]
+        return filters
+    finally:
+        s.close()
+
+
 @tool
-def match_listing(query: str) -> str:
+def match_listing(
+    query: str,
+    listing_type: str = "",
+    bedrooms: int = 0,
+    region: str = "",
+    area: str = "",
+    budget_max: float = 0,
+    budget_currency: str = "",
+) -> str:
     """Look up the agent's listings matching a buyer's description, e.g.
     '3 bedroom Lamaha Gardens' or 'land in Parika'. Returns matching listings
-    with id, details, price and availability, or 'NO_MATCH'."""
-    rows = search_listings(current_agent_id.get(), query, k=3)
+    with id, details, price and availability, or 'NO_MATCH'.
+
+  Pass listing_type (rent/sale), bedrooms, region, area, budget_max, and
+  budget_currency when the buyer stated them — filters narrow inventory.
+  Lead context (intent, budget, areas) is applied automatically when not
+  overridden."""
+    merged = _lead_search_filters(current_lead_id.get())
+    if listing_type:
+        merged.listing_type = (
+            "sale" if listing_type.lower() == "buy" else listing_type.lower()
+        )
+    if bedrooms > 0:
+        merged.bedrooms = bedrooms
+    if region:
+        merged.region = region
+    if area:
+        merged.areas = [norm_area(area)]
+    if budget_max > 0:
+        merged.budget_max = budget_max
+    if budget_currency:
+        merged.budget_currency = budget_currency.upper()
+    rows = search_listings(
+        current_agent_id.get(), query, k=3, filters=merged
+    )
     if not rows:
         return "NO_MATCH — do not invent a property; ask a clarifying question."
     return "\n".join(r.summary() for r in rows)

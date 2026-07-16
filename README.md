@@ -39,9 +39,12 @@ python -m app.simulate --seed
 python3 -m app.simulate
 ```
 
-Listing search uses Chroma embeddings (persisted under `chroma_data/`). If you
-already have listings in SQLite from before this feature, run
-`python -m app.simulate --reindex` once. Embeddings use the same
+Listing search uses Chroma embeddings (persisted under `chroma_data/`) with
+structured metadata filters: budget (GYD/USD conversion via `GYD_PER_USD`),
+bedrooms, rent vs sale, region, and area. Area filter is exact on the
+normalized area name; fuzzy area matching still comes from the embedding query.
+If you already have listings in SQLite from before this feature, **must run**
+`python -m app.simulate --reindex` once after upgrade. Embeddings use the same
 `OPENAI_API_KEY` as chat (`EMBEDDING_MODEL` defaults to
 `text-embedding-3-small`).
 
@@ -135,8 +138,8 @@ in `app/main.py:_route_agent_profile`.
 4. Real viewing slots from the agent's calendar
 5. Agency tier: org accounts, lead routing, owner pipeline view
 6. Matching engine: buyer requirements x listing inventory — Chroma semantic
-   search is wired via `match_listing`; hybrid filters and status sync remain
-   future work
+   search with metadata filters is wired via `match_listing`; status sync on
+   `under_offer` / `gone` updates remains future work
 
 ## Voice and media — future improvements
 

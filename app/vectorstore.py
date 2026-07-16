@@ -7,16 +7,52 @@ from __future__ import annotations
 
 import json
 import re
+from copy import copy
+from dataclasses import dataclass, field
 
 from langchain_chroma import Chroma
 from langchain_openai import OpenAIEmbeddings
 
-from .config import CHROMA_PERSIST_DIR, EMBEDDING_MODEL, OPENAI_API_KEY
+from .config import CHROMA_PERSIST_DIR, EMBEDDING_MODEL, GYD_PER_USD, OPENAI_API_KEY
 from .db import Listing, SessionLocal
 
 COLLECTION = "listings"
+_REGION_CODES = frozenset({"EBD", "ECD", "EBE", "WBD"})
 
 _vectorstore: Chroma | None = None
+
+
+def norm_region(s: str | None) -> str:
+    if not s:
+        return ""
+    text = s.strip()
+    upper = text.upper()
+    if upper in _REGION_CODES:
+        return upper
+    return text.title()
+
+
+def norm_area(s: str | None) -> str:
+    return s.strip().lower() if s else ""
+
+
+@dataclass
+class SearchFilters:
+    listing_type: str = ""
+    bedrooms: int = 0
+    region: str = ""
+    areas: list[str] = field(default_factory=list)
+    budget_max: float = 0
+    budget_currency: str = ""
+
+    def has_constraints(self) -> bool:
+        return bool(
+            self.listing_type
+            or self.bedrooms > 0
+            or self.region
+            or self.areas
+            or (self.budget_max > 0 and self.budget_currency in ("USD", "GYD"))
+        )
 
 
 def _get_vectorstore() -> Chroma:
@@ -56,6 +92,12 @@ def _listing_metadata(row: Listing) -> dict:
         "agent_id": row.agent_id,
         "listing_id": row.id,
         "status": row.status or "available",
+        "listing_type": row.listing_type or "",
+        "bedrooms": row.bedrooms if row.bedrooms is not None else -1,
+        "region": norm_region(row.region),
+        "area": norm_area(row.area),
+        "price_amount": float(row.price_amount) if row.price_amount else -1.0,
+        "price_currency": (row.price_currency or "").upper(),
     }
 
 
@@ -82,13 +124,64 @@ def remove_listing(listing_id: int) -> None:
         pass
 
 
-def _agent_filter(agent_id: int) -> dict:
-    return {
-        "$and": [
-            {"agent_id": agent_id},
-            {"status": {"$ne": "gone"}},
-        ]
-    }
+def _budget_limits(filters: SearchFilters) -> tuple[float, float]:
+    currency = filters.budget_currency.upper()
+    if currency == "USD":
+        return filters.budget_max, filters.budget_max * GYD_PER_USD
+    return filters.budget_max / GYD_PER_USD, filters.budget_max
+
+
+def _build_chroma_filter(agent_id: int, filters: SearchFilters | None) -> dict:
+    clauses: list[dict] = [
+        {"agent_id": agent_id},
+        {"status": {"$ne": "gone"}},
+    ]
+    if filters:
+        if filters.listing_type:
+            clauses.append({"listing_type": {"$eq": filters.listing_type}})
+        if filters.bedrooms > 0:
+            clauses.append({"bedrooms": {"$eq": filters.bedrooms}})
+        if filters.region:
+            clauses.append({"region": {"$eq": norm_region(filters.region)}})
+        if filters.areas:
+            clauses.append(
+                {"area": {"$in": [norm_area(a) for a in filters.areas]}}
+            )
+        if filters.budget_max > 0 and filters.budget_currency in ("USD", "GYD"):
+            budget_usd, budget_gyd = _budget_limits(filters)
+            clauses.append({
+                "$or": [
+                    {"price_amount": {"$lte": 0}},
+                    {"price_currency": {"$eq": ""}},
+                    {"$and": [
+                        {"price_currency": "USD"},
+                        {"price_amount": {"$lte": budget_usd}},
+                    ]},
+                    {"$and": [
+                        {"price_currency": "GYD"},
+                        {"price_amount": {"$lte": budget_gyd}},
+                    ]},
+                ]
+            })
+    return {"$and": clauses}
+
+
+def _relax_filters(filters: SearchFilters) -> SearchFilters | None:
+    """Return the next relaxed tier, or None when only the base filter remains."""
+    relaxed = copy(filters)
+    if relaxed.areas:
+        relaxed.areas = []
+        return relaxed
+    if relaxed.budget_max > 0 and relaxed.budget_currency in ("USD", "GYD"):
+        relaxed.budget_max = 0
+        relaxed.budget_currency = ""
+        return relaxed
+    if relaxed.bedrooms > 0 or relaxed.region or relaxed.listing_type:
+        relaxed.bedrooms = 0
+        relaxed.region = ""
+        relaxed.listing_type = ""
+        return relaxed
+    return None
 
 
 def _bedroom_boost(rows: list[Listing], query: str) -> list[Listing]:
@@ -102,25 +195,20 @@ def _bedroom_boost(rows: list[Listing], query: str) -> list[Listing]:
     return bedroom_hits + rest
 
 
-def search_listings(agent_id: int, query: str, k: int = 5) -> list[Listing]:
+def _chroma_search(agent_id: int, query: str, k: int, chroma_filter: dict) -> list[int]:
     vs = _get_vectorstore()
-    docs = vs.similarity_search(
-        query,
-        k=k,
-        filter=_agent_filter(agent_id),
-    )
-    if not docs:
-        return []
-
+    docs = vs.similarity_search(query, k=k, filter=chroma_filter)
     listing_ids: list[int] = []
     for doc in docs:
         listing_id = doc.metadata.get("listing_id")
         if listing_id is not None:
             listing_ids.append(int(listing_id))
+    return listing_ids
 
+
+def _hydrate_listings(agent_id: int, listing_ids: list[int]) -> list[Listing]:
     if not listing_ids:
         return []
-
     s = SessionLocal()
     try:
         rows = (
@@ -129,10 +217,40 @@ def search_listings(agent_id: int, query: str, k: int = 5) -> list[Listing]:
             .all()
         )
         by_id = {row.id: row for row in rows}
-        ordered = [by_id[i] for i in listing_ids if i in by_id]
-        return _bedroom_boost(ordered, query)
+        return [by_id[i] for i in listing_ids if i in by_id]
     finally:
         s.close()
+
+
+def search_listings(
+    agent_id: int,
+    query: str,
+    k: int = 5,
+    filters: SearchFilters | None = None,
+) -> list[Listing]:
+    active = filters or SearchFilters()
+    if not active.has_constraints():
+        listing_ids = _chroma_search(
+            agent_id, query, k, _build_chroma_filter(agent_id, None)
+        )
+    else:
+        listing_ids = []
+        current = active
+        while current is not None:
+            listing_ids = _chroma_search(
+                agent_id, query, k, _build_chroma_filter(agent_id, current)
+            )
+            if listing_ids:
+                break
+            current = _relax_filters(current)
+
+    if not listing_ids:
+        return []
+
+    ordered = _hydrate_listings(agent_id, listing_ids)
+    if not active.bedrooms:
+        return _bedroom_boost(ordered, query)
+    return ordered
 
 
 def reindex_agent(agent_id: int) -> int:
